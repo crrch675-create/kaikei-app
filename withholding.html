@@ -29,7 +29,7 @@
 </head>
 <body>
   <h1>売上の源泉徴収</h1>
-  <nav><a href="home.html">ホーム</a><a href="review.html">仕訳案</a><a href="reports.html">レポート</a><a href="statement.html">支払調書</a></nav>
+  <style>body{padding-bottom:88px}.tabbar{position:fixed;left:0;right:0;bottom:0;display:flex;max-width:600px;background:#fff;border-top:1px solid #dadce0;z-index:100;padding-bottom:env(safe-area-inset-bottom)}.tabbar>a,.tabbar>details{flex:1;text-align:center;font-size:.75rem}.tabbar a,.tabbar summary{display:block;margin:0;padding:8px 2px;color:#5f6368;text-decoration:none;cursor:pointer;list-style:none}.tabbar summary::-webkit-details-marker{display:none}.tabbar i{display:block;font-style:normal;font-size:1.3rem;line-height:1.5}.tabbar .on{color:#1a73e8;font-weight:bold;background:#e8f0fe}.tabbar .sheet{position:absolute;right:4px;bottom:100%;width:200px;background:#fff;border:1px solid #dadce0;border-radius:12px;box-shadow:0 4px 16px rgba(0,0,0,.2);overflow:hidden;text-align:left}.tabbar .sheet a{padding:14px 16px;font-size:1rem}</style><div class="tabbar"><a href="home.html"><i>🏠</i>ホーム</a><a href="capture.html"><i>📷</i>撮る</a><a href="review.html"><i>✅</i>仕訳案</a><a href="reports.html"><i>📊</i>レポート</a><details><summary class="on"><i>☰</i>その他</summary><div class="sheet"><a href="bank.html">銀行明細</a><a href="reconcile.html">照合</a><a href="advisor.html">AIに相談</a><a href="statement.html">支払調書</a><a href="withholding.html" class="on" aria-current="page">源泉徴収</a><a href="evidence.html">証憑検索</a></div></details></div>
   <div class="card">
     <div class="muted">入金が、源泉徴収された後の金額のとき、「源泉税額」を足すと、売上が源泉前の金額になり、源泉税額は「事業主貸」に入ります（元の仕訳は残り、取消＋新規で直ります）。見込みは、消費税を別に請求している場合などで、実際と違うことがあります。確定額は、支払通知書や、1月ごろの支払調書で確かめて、入れてください。</div>
     <div id="summary" class="row"></div>
