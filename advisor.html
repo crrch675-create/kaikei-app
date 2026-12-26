@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>会計</title>
+  <meta name="theme-color" content="#1a73e8">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon-192.png">
+  <script src="config.js"></script>
+  <script src="shim.js"></script>
+  <meta charset="utf-8">
+  <style>
+  body { font-family: sans-serif; margin: 0; padding: 16px; max-width: 560px; color: #202124; }
+  h1 { font-size: 1.1rem; margin: 0 0 8px; } h2 { font-size: 1rem; margin: 20px 0 8px; }
+  nav a { margin-right: 12px; }
+  .card { border: 1px solid #dadce0; border-radius: 10px; padding: 10px; margin: 10px 0; }
+  .card.review { border-color: #f9ab00; background: #fef7e0; }
+  .card.match { border-color: #1a73e8; background: #e8f0fe; }
+  .row { display: flex; gap: 8px; margin: 6px 0; align-items: center; }
+  .row > * { flex: 1; min-width: 0; }
+  input, select { font-size: 1rem; padding: 6px; box-sizing: border-box; }
+  button { font-size: 1rem; padding: 10px 14px; border: 0; border-radius: 8px; background: #1a73e8; color: #fff; }
+  button.sub { background: #5f6368; } button:disabled { opacity: .5; }
+  .muted { color: #5f6368; font-size: .85rem; } .ok { color: #137333; } .ng { color: #c5221f; }
+  table { border-collapse: collapse; width: 100%; font-size: .9rem; } td, th { padding: 4px 6px; border-bottom: 1px solid #eee; }
+  td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+</style>
+
+  <style>
+    .chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+    .chips button { background: #ede7f6; color: #4a148c; border: 1px solid #d1c4e9; border-radius: 16px; padding: 8px 12px; font-size: .9rem; }
+    #log { margin: 8px 0; }
+    .msg { padding: 10px 12px; margin: 8px 0; border-radius: 12px; white-space: pre-wrap; line-height: 1.6; }
+    .msg.user { background: #e8f0fe; margin-left: 32px; }
+    .msg.ai { background: #f3f3f3; margin-right: 8px; }
+    .msg.note { background: #fff8e1; font-size: .9rem; }
+    textarea { width: 100%; box-sizing: border-box; min-height: 84px; font-size: 1rem; padding: 10px; border: 1px solid #dadce0; border-radius: 8px; }
+    .bar { display: flex; gap: 8px; margin-top: 8px; }
+    .bar button { flex: 1; padding: 14px 0; font-size: 1rem; border-radius: 10px; border: 0; background: #7b1fa2; color: #fff; }
+    .bar button.sub { flex: 0 0 auto; padding: 14px 16px; background: #5f6368; }
+    .bar button:disabled { opacity: .5; }
+  </style>
+</head>
+<body>
+  <h1>AIに相談する</h1>
+  <nav><a href="home.html">ホーム</a><a href="review.html">仕訳案</a><a href="reports.html">レポート</a></nav>
+  <div id="status" class="muted">読み込み中…</div>
+  <div class="card muted">帳簿を読んで答えます。帳簿は、AIが直接は変えません。修正や追加は、「仕訳案」として出します。登録は、「仕訳案」の画面で、あなたが押したときだけ行われます。</div>
+  <div class="chips" id="chips"></div>
+  <div id="log"></div>
+  <textarea id="q" placeholder="例: 11月の経費で、前の月より増えた科目はどれ？"></textarea>
+  <div class="bar"><button id="send">送信</button><button id="reset" class="sub">新しい会話</button></div>
+
+  <script>
+    var PRESETS = [
+      ['今月の状況', '今月の損益と、今年の利益のここまでを、簡潔に教えてください。'],
+      ['資金繰りの見通し', '今月から先の資金繰りの見通しを教えてください。カードの支払予定も含めて、気をつける月があれば教えてください。'],
+      ['経費の内訳', '今月の経費を、科目別に、金額の大きい順に教えてください。先月より増えたものがあれば、あわせて教えてください。'],
+      ['登録待ちの確認', '登録待ちの仕訳案を見て、確認が必要そうなものや、気になる点を教えてください。'],
+    ];
+    var chatHistory = []; // 注意: history という名前は、ブラウザの window.history と衝突して、代入できない
+    var busy = false;
+    var logEl = document.getElementById('log');
+    var qEl = document.getElementById('q');
+    var sendEl = document.getElementById('send');
+
+    function run(fn) {
+      var args = Array.prototype.slice.call(arguments, 1);
+      return new Promise(function (resolve, reject) {
+        var r = google.script.run.withSuccessHandler(resolve).withFailureHandler(reject);
+        r[fn].apply(r, args);
+      });
+    }
+    function add(cls, text) {
+      var d = document.createElement('div'); d.className = 'msg ' + cls; d.textContent = text;
+      logEl.appendChild(d); d.scrollIntoView({ block: 'nearest' }); return d;
+    }
+    function showStatus() {
+      run('getAdvisorStatus').then(function (s) {
+        document.getElementById('status').textContent = s.hasKey
+          ? '今月の使用量: ' + s.used.toLocaleString('ja-JP') + ' / ' + s.cap.toLocaleString('ja-JP') + ' トークン'
+          : 'APIキー（CLAUDE_API_KEY）が設定されていません';
+      }).catch(function () { document.getElementById('status').textContent = '使用状況を読み込めません'; });
+    }
+    function ask(text) {
+      var question = (text || '').trim();
+      if (!question || busy) return;
+      busy = true; sendEl.disabled = true;
+      add('user', question); qEl.value = '';
+      var wait = add('note', '考え中…（帳簿を調べています。10〜30秒ほどかかります）');
+      run('askAdvisor', chatHistory, question).then(function (r) {
+        wait.remove();
+        add('ai', r.answer);
+        chatHistory.push({ role: 'user', content: question }, { role: 'assistant', content: r.answer });
+        if (r.proposed > 0) {
+          var n = add('note', '仕訳案を ' + r.proposed + '件 作りました。帳簿には、まだ入っていません。');
+          var a = document.createElement('a'); a.href = 'review.html'; a.textContent = '　「仕訳案」を開いて確認する'; n.appendChild(a);
+        }
+        showStatus();
+      }).catch(function (err) {
+        wait.remove(); add('note', 'うまくいきませんでした: ' + (err && err.message ? err.message : err));
+      }).then(function () { busy = false; sendEl.disabled = false; });
+    }
+    PRESETS.forEach(function (p) {
+      var b = document.createElement('button'); b.textContent = p[0]; b.onclick = function () { ask(p[1]); };
+      document.getElementById('chips').appendChild(b);
+    });
+    sendEl.onclick = function () { ask(qEl.value); };
+    document.getElementById('reset').onclick = function () { chatHistory = []; logEl.textContent = ''; };
+    showStatus();
+  </script>
+</body>
+</html>

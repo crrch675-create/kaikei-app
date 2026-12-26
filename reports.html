@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>会計</title>
+  <meta name="theme-color" content="#1a73e8">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon-192.png">
+  <script src="config.js"></script>
+  <script src="shim.js"></script>
+  <meta charset="utf-8">
+  <style>
+  body { font-family: sans-serif; margin: 0; padding: 16px; max-width: 560px; color: #202124; }
+  h1 { font-size: 1.1rem; margin: 0 0 8px; } h2 { font-size: 1rem; margin: 20px 0 8px; }
+  nav a { margin-right: 12px; }
+  .card { border: 1px solid #dadce0; border-radius: 10px; padding: 10px; margin: 10px 0; }
+  .card.review { border-color: #f9ab00; background: #fef7e0; }
+  .card.match { border-color: #1a73e8; background: #e8f0fe; }
+  .row { display: flex; gap: 8px; margin: 6px 0; align-items: center; }
+  .row > * { flex: 1; min-width: 0; }
+  input, select { font-size: 1rem; padding: 6px; box-sizing: border-box; }
+  button { font-size: 1rem; padding: 10px 14px; border: 0; border-radius: 8px; background: #1a73e8; color: #fff; }
+  button.sub { background: #5f6368; } button:disabled { opacity: .5; }
+  .muted { color: #5f6368; font-size: .85rem; } .ok { color: #137333; } .ng { color: #c5221f; }
+  table { border-collapse: collapse; width: 100%; font-size: .9rem; } td, th { padding: 4px 6px; border-bottom: 1px solid #eee; }
+  td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+</style>
+
+</head>
+<body>
+  <h1>月次レポート</h1>
+  <nav><a href="home.html">ホーム</a><a href="capture.html">撮影</a><a href="review.html">仕訳案</a></nav>
+  <div class="row"><input id="ym" type="month"><button id="go">表示</button></div>
+  <div id="msg" class="muted"></div>
+  <div id="out"></div>
+
+  <script>
+    function el(tag, props, children) {
+      var e = document.createElement(tag);
+      Object.keys(props || {}).forEach(function (k) { e[k] = props[k]; });
+      (children || []).forEach(function (c) { e.appendChild(typeof c === 'string' ? document.createTextNode(c) : c); });
+      return e;
+    }
+    function yen(n) { return Number(n).toLocaleString('ja-JP'); }
+    function table(rows) {
+      return el('table', {}, rows.map(function (r) {
+        return el('tr', {}, r.map(function (c, i) { return el(i === 0 ? 'td' : 'td', { className: i === 0 ? '' : 'n', textContent: c }); }));
+      }));
+    }
+    function render(data) {
+      var out = document.getElementById('out');
+      out.textContent = '';
+      var n = data.names;
+      out.appendChild(el('h2', { textContent: data.year + '年' + data.month + '月の損益' }));
+      var pl = [['売上など', yen(data.pl.totalRevenue)]];
+      data.pl.revenue.forEach(function (r) { pl.push(['　' + n[r.code], yen(r.amount)]); });
+      pl.push(['経費', yen(data.pl.totalExpense)]);
+      data.pl.expense.forEach(function (r) { pl.push(['　' + n[r.code], yen(r.amount)]); });
+      pl.push(['利益', yen(data.pl.netIncome)]);
+      out.appendChild(table(pl));
+
+      out.appendChild(el('h2', { textContent: '月末の貸借' }));
+      out.appendChild(table([
+        ['資産', yen(data.bs.assets)], ['負債（カード未払など）', yen(data.bs.liabilities)],
+        ['純資産', yen(data.bs.equity)], ['当期の利益', yen(data.bs.currentNetIncome)],
+      ]));
+
+      out.appendChild(el('h2', { textContent: '資金繰り（カードは支払日にまとめて表示）' }));
+      data.cashflow.forEach(function (m) {
+        var box = el('div', { className: 'card' }, [
+          el('div', { textContent: m.month }),
+          table([['月初', yen(m.opening)], ['入金', yen(m.inflow)], ['出金（予定を含む）', yen(m.outflow)], ['月末', yen(m.closing)]]),
+        ]);
+        if (m.personalForecast) {
+          box.appendChild(table([['カード支払い予定（個人口座から。事業の資金には含めない）', yen(m.personalForecast)]]));
+        }
+        m.settlements.forEach(function (s) {
+          var det = el('details', {}, [el('summary', { textContent: 'カード ' + s.payDate + ' 支払 ' + yen(s.total) + '円' })]);
+          det.appendChild(table(s.items.map(function (i) { return [i.date + ' ' + (n[i.account] || '') + ' ' + (i.memo || ''), yen(i.amount)]; })));
+          box.appendChild(det);
+        });
+        out.appendChild(box);
+      });
+
+      out.appendChild(el('h2', { textContent: data.year + '年の月別の利益' }));
+      out.appendChild(table(data.monthly.map(function (m) { return [m.month + '月', yen(m.netIncome)]; })));
+    }
+    function load() {
+      var v = document.getElementById('ym').value.split('-');
+      document.getElementById('msg').textContent = '集計中…';
+      google.script.run.withSuccessHandler(function (d) {
+        document.getElementById('msg').textContent = '集計時間 ' + (d.computeMs === undefined ? '' : d.computeMs + 'ms');
+        render(d);
+      }).withFailureHandler(function (err) {
+        document.getElementById('msg').textContent = '読み込めません: ' + (err.message || err);
+      }).getReports(Number(v[0]), Number(v[1]));
+    }
+    var now = new Date();
+    document.getElementById('ym').value = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0');
+    document.getElementById('go').onclick = load;
+    load();
+  </script>
+</body>
+</html>

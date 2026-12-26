@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>会計</title>
+  <meta name="theme-color" content="#1a73e8">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon-192.png">
+  <script src="config.js"></script>
+  <script src="shim.js"></script>
+  <meta charset="utf-8">
+  <style>
+  body { font-family: sans-serif; margin: 0; padding: 16px; max-width: 560px; color: #202124; }
+  h1 { font-size: 1.1rem; margin: 0 0 8px; } h2 { font-size: 1rem; margin: 20px 0 8px; }
+  nav a { margin-right: 12px; }
+  .card { border: 1px solid #dadce0; border-radius: 10px; padding: 10px; margin: 10px 0; }
+  .card.review { border-color: #f9ab00; background: #fef7e0; }
+  .card.match { border-color: #1a73e8; background: #e8f0fe; }
+  .row { display: flex; gap: 8px; margin: 6px 0; align-items: center; }
+  .row > * { flex: 1; min-width: 0; }
+  input, select { font-size: 1rem; padding: 6px; box-sizing: border-box; }
+  button { font-size: 1rem; padding: 10px 14px; border: 0; border-radius: 8px; background: #1a73e8; color: #fff; }
+  button.sub { background: #5f6368; } button:disabled { opacity: .5; }
+  .muted { color: #5f6368; font-size: .85rem; } .ok { color: #137333; } .ng { color: #c5221f; }
+  table { border-collapse: collapse; width: 100%; font-size: .9rem; } td, th { padding: 4px 6px; border-bottom: 1px solid #eee; }
+  td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+</style>
+
+  <style>
+    .row2 { display: flex; gap: 8px; margin: 6px 0; }
+    .row2 label { flex: 1; font-size: .85rem; color: #5f6368; }
+    .row2 input { width: 100%; box-sizing: border-box; padding: 8px; font-size: 1rem; }
+    button { padding: 10px 14px; font-size: 1rem; margin: 4px 4px 4px 0; }
+    table { border-collapse: collapse; width: 100%; font-size: .9rem; }
+    th, td { border-bottom: 1px solid #dadce0; padding: 6px 4px; text-align: left; vertical-align: top; }
+    td.num { text-align: right; white-space: nowrap; }
+    .badge { font-size: .75rem; padding: 1px 6px; border-radius: 8px; color: #fff; background: #188038; white-space: nowrap; }
+    .badge.late { background: #c5221f; } .badge.unknown { background: #5f6368; } .badge.imported { background: #1a73e8; }
+    .warn { color: #b06000; } .bad { color: #c5221f; }
+  </style>
+</head>
+<body>
+  <h1>証憑を検索</h1>
+  <nav><a href="home.html">ホーム</a><a href="review.html">仕訳案</a><a href="capture.html">レシートを撮る</a><a href="reports.html">レポート</a></nav>
+
+  <div class="card">
+    <div class="muted">撮影した画像と、過去に取り込んだ画像の台帳です。取引年月日・金額・取引先を、組み合わせて探せます（電子帳簿保存法の検索の要件）。</div>
+    <div class="row2">
+      <label>取引年月日（から）<input type="date" id="dateFrom"></label>
+      <label>取引年月日（まで）<input type="date" id="dateTo"></label>
+    </div>
+    <div class="row2">
+      <label>金額（円・以上）<input type="number" id="amountMin" inputmode="numeric"></label>
+      <label>金額（円・以下）<input type="number" id="amountMax" inputmode="numeric"></label>
+    </div>
+    <div class="row2"><label>取引先（一部でも可）<input type="text" id="counterparty"></label></div>
+    <button id="search" style="background:#1a73e8;color:#fff;border:0;border-radius:8px">検索する</button>
+    <button id="csv">結果をCSVにする</button>
+    <div id="msg" class="muted">読み込み中…</div>
+  </div>
+
+  <div class="card">
+    <strong>台帳の管理</strong>
+    <div class="muted">「台帳を更新」で、撮影の保存先とfreeeの証憑の画像のうち、台帳にないものを追加し、仕訳に結びついた画像の取引日・金額・取引先を足します（元の画像には触りません）。「整合性を確認」で、保存した画像が、記録したときと同じか（ハッシュ）を、40件ずつ確かめます。</div>
+    <button id="sync">台帳を更新</button>
+    <button id="verify">整合性を確認</button>
+    <div id="adminMsg" class="muted"></div>
+  </div>
+
+  <div class="card"><div id="list"></div></div>
+
+  <script>
+    var PERIOD = { ok: '期間内', late: '期間外', unknown: '不明', imported: '過去分の取込' };
+    var KIND = { receipt: 'レシート等', statement: '支払調書', freee: 'freee由来' };
+    function $(id) { return document.getElementById(id); }
+    function query() {
+      var q = {};
+      ['dateFrom', 'dateTo', 'amountMin', 'amountMax', 'counterparty'].forEach(function (k) { var v = $(k).value.trim(); if (v) q[k] = v; });
+      return q;
+    }
+    function td(text, cls) { var c = document.createElement('td'); c.textContent = text; if (cls) c.className = cls; return c; }
+    function render(res) {
+      var box = $('list'); box.textContent = '';
+      $('msg').textContent = '台帳 ' + res.total + ' 件のうち、' + res.hits + ' 件' + (res.rows.length < res.hits ? '（先頭の ' + res.rows.length + ' 件を表示。全件はCSVで）' : '') + '。入力期間が期間外のものは ' + res.late + ' 件。';
+      if (!res.rows.length) { box.textContent = '該当する証憑はありません。'; return; }
+      var t = document.createElement('table');
+      var head = document.createElement('tr');
+      ['取引日', '金額', '取引先', '種類', '入力期間', '画像'].forEach(function (h) { var th = document.createElement('th'); th.textContent = h; head.appendChild(th); });
+      t.appendChild(head);
+      res.rows.forEach(function (r) {
+        var tr = document.createElement('tr');
+        tr.appendChild(td(r.txDate || '（未入力）'));
+        tr.appendChild(td(r.amount ? r.amount.toLocaleString() : '', 'num'));
+        tr.appendChild(td(r.counterparty));
+        tr.appendChild(td((KIND[r.kind] || r.kind) + (r.entryId ? '' : '（仕訳なし）')));
+        var p = document.createElement('td'); var b = document.createElement('span');
+        b.className = 'badge ' + r.period; b.textContent = PERIOD[r.period] || r.period; p.appendChild(b); tr.appendChild(p);
+        var l = document.createElement('td'); var a = document.createElement('a');
+        a.href = r.url; a.target = '_blank'; a.rel = 'noopener'; a.textContent = '開く'; l.appendChild(a); tr.appendChild(l);
+        t.appendChild(tr);
+      });
+      box.appendChild(t);
+    }
+    function run(fn, arg) {
+      return new Promise(function (resolve, reject) {
+        var r = google.script.run.withSuccessHandler(resolve).withFailureHandler(function (e) { reject(e); });
+        if (arg === undefined) r[fn](); else r[fn](arg);
+      });
+    }
+    function doSearch() {
+      $('msg').textContent = '検索しています…';
+      run('searchEvidence', query()).then(render, function (e) { $('msg').textContent = 'エラー: ' + (e && e.message || e); });
+    }
+    $('search').onclick = doSearch;
+    $('csv').onclick = function () {
+      run('evidenceCsv', query()).then(function (text) {
+        var blob = new Blob(['\ufeff' + text], { type: 'text/csv' });
+        var a = document.createElement('a');
+        a.href = URL.createObjectURL(blob); a.download = '証憑台帳.csv';
+        document.body.appendChild(a); a.click(); document.body.removeChild(a);
+      }, function (e) { $('msg').textContent = 'エラー: ' + (e && e.message || e); });
+    };
+    $('sync').onclick = function () {
+      $('adminMsg').textContent = '台帳を更新しています（画像が多いと、数分かかります）…';
+      run('syncEvidenceLedger').then(function (r) {
+        $('adminMsg').textContent = '追加 ' + r.added + ' 件、仕訳と結びつけ ' + r.linked + ' 件。台帳は ' + r.total + ' 件。' + (r.remaining ? ' まだ ' + r.remaining + ' 件が残っています。もう一度「台帳を更新」を押してください。' : ' 完了です。');
+        doSearch();
+      }, function (e) { $('adminMsg').textContent = 'エラー: ' + (e && e.message || e); });
+    };
+    $('verify').onclick = function () {
+      $('adminMsg').textContent = '画像を読み直して、確かめています…';
+      run('verifyEvidenceHashes').then(function (r) {
+        var m = r.checked + ' 件を確認しました（全 ' + r.total + ' 件）。' + (r.done ? ' 全件の確認が一巡しました。' : ' 続きは、もう一度押してください。');
+        if (r.problems.length) m += ' 問題: ' + r.problems.map(function (p) { return p.fileName + '（' + (p.problem === 'mismatch' ? '内容が変わっています' : '見つかりません') + '）'; }).join('、');
+        $('adminMsg').textContent = m;
+        $('adminMsg').className = r.problems.length ? 'bad' : 'muted';
+      }, function (e) { $('adminMsg').textContent = 'エラー: ' + (e && e.message || e); });
+    };
+    doSearch();
+  </script>
+</body>
+</html>

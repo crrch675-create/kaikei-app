@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>会計</title>
+  <meta name="theme-color" content="#1a73e8">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon-192.png">
+  <script src="config.js"></script>
+  <script src="shim.js"></script>
+  <meta charset="utf-8">
+  <style>
+  body { font-family: sans-serif; margin: 0; padding: 16px; max-width: 560px; color: #202124; }
+  h1 { font-size: 1.1rem; margin: 0 0 8px; } h2 { font-size: 1rem; margin: 20px 0 8px; }
+  nav a { margin-right: 12px; }
+  .card { border: 1px solid #dadce0; border-radius: 10px; padding: 10px; margin: 10px 0; }
+  .card.review { border-color: #f9ab00; background: #fef7e0; }
+  .card.match { border-color: #1a73e8; background: #e8f0fe; }
+  .row { display: flex; gap: 8px; margin: 6px 0; align-items: center; }
+  .row > * { flex: 1; min-width: 0; }
+  input, select { font-size: 1rem; padding: 6px; box-sizing: border-box; }
+  button { font-size: 1rem; padding: 10px 14px; border: 0; border-radius: 8px; background: #1a73e8; color: #fff; }
+  button.sub { background: #5f6368; } button:disabled { opacity: .5; }
+  .muted { color: #5f6368; font-size: .85rem; } .ok { color: #137333; } .ng { color: #c5221f; }
+  table { border-collapse: collapse; width: 100%; font-size: .9rem; } td, th { padding: 4px 6px; border-bottom: 1px solid #eee; }
+  td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+</style>
+
+  <style>
+    label.pick { display: block; text-align: center; padding: 22px 0; font-size: 1.1rem; background: #1a73e8; color: #fff; border-radius: 12px; margin: 8px 0; }
+    label.pick.alt { background: #5f6368; }
+    input[type=file] { display: none; }
+    .kv { display: flex; justify-content: space-between; padding: 4px 0; }
+    .warn { color: #b06000; }
+  </style>
+</head>
+<body>
+  <h1>支払調書を撮影</h1>
+  <nav><a href="home.html">ホーム</a><a href="review.html">仕訳案</a><a href="reports.html">レポート</a><a href="withholding.html">入金ごとの源泉</a></nav>
+  <div class="card">
+    <div class="muted">年が終わって、支払元から支払調書が届いたら、撮影してください。支払金額と源泉徴収税額を読み取り、その年の入金（口座の入金額で計上済み）に合わせて、源泉徴収税額を、12/31付けの1件で売上に足します（事業主貸 ／ 売上高）。元の入金の仕訳は変えません。</div>
+    <label class="pick">撮影する<input id="file" type="file" accept="image/*" capture="environment" multiple></label>
+    <label class="pick alt">ギャラリーから選ぶ<input id="gallery" type="file" accept="image/*" multiple></label>
+    <ul id="log" class="muted"></ul>
+  </div>
+  <div id="msg" class="muted">読み込み中…</div>
+  <div id="list"></div>
+
+  <script>var fitWithin = function fitWithin(width, height, maxEdge) {
+  var longest = Math.max(width, height);
+  if (longest <= maxEdge) return { width: width, height: height };
+  var scale = maxEdge / longest;
+  return {
+    width: Math.max(1, Math.round(width * scale)),
+    height: Math.max(1, Math.round(height * scale)),
+  };
+};</script>
+  <script>
+    var MAX_EDGE = 2400; var JPEG_QUALITY = 0.8;
+    var DATA = [];
+    function run(fn) {
+      var args = Array.prototype.slice.call(arguments, 1);
+      return new Promise(function (resolve, reject) {
+        var r = google.script.run.withSuccessHandler(resolve).withFailureHandler(reject);
+        r[fn].apply(r, args);
+      });
+    }
+    function el(tag, props, children) {
+      var e = document.createElement(tag);
+      Object.keys(props || {}).forEach(function (k) { e[k] = props[k]; });
+      (children || []).forEach(function (c) { e.appendChild(typeof c === 'string' ? document.createTextNode(c) : c); });
+      return e;
+    }
+    function yen(n) { return Number(n).toLocaleString('ja-JP') + '円'; }
+    function reasonText(reason) {
+      return ({
+        mismatch: '帳簿の入金と金額が合わないので、下で確かめてください。',
+        ambiguous: '合う入金の候補が複数あるので、下で選んでください。',
+        'no-group': 'その年の売上の入金が見つかりません。年が合っているか、下で確かめてください。',
+        kind: '報酬・料金の支払調書ではないので、売上の調整には使えません。',
+        'no-withholding': '源泉徴収税額が0円です。',
+        already: '源泉は、すでに反映されています。',
+        error: '自動で反映できませんでした。下で確かめてください。',
+      })[reason] || '下で、内容を確かめてください。';
+    }
+    function say(text, cls) { var m = document.getElementById('msg'); m.textContent = text; m.className = cls || 'muted'; }
+    function localIso(d) {
+      function p(n) { return String(n).padStart(2, '0'); }
+      var off = -d.getTimezoneOffset(); var sign = off >= 0 ? '+' : '-'; var abs = Math.abs(off);
+      return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + 'T' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()) + sign + p(Math.floor(abs / 60)) + ':' + p(abs % 60);
+    }
+    function shrink(file) {
+      return createImageBitmap(file).then(function (bmp) {
+        var size = fitWithin(bmp.width, bmp.height, MAX_EDGE);
+        var canvas = document.createElement('canvas'); canvas.width = size.width; canvas.height = size.height;
+        canvas.getContext('2d').drawImage(bmp, 0, 0, size.width, size.height);
+        return canvas.toDataURL('image/jpeg', JPEG_QUALITY).split(',')[1];
+      });
+    }
+    function handle(files) {
+      var log = document.getElementById('log');
+      var list = Array.prototype.slice.call(files);
+      var chain = Promise.resolve();
+      list.forEach(function (file, i) {
+        var li = el('li', { textContent: (i + 1) + '/' + list.length + ' 読み取り中…（数秒かかります）' });
+        log.appendChild(li);
+        chain = chain.then(function () {
+          return shrink(file).then(function (b64) { return run('saveStatement', b64, localIso(new Date(file.lastModified || Date.now()))); });
+        }).then(function (r) {
+          li.textContent = (i + 1) + '/' + list.length + (r.applied ? ' 読み取って、売上に反映しました（' + yen(r.remaining) + '）'
+            : r.read ? ' 読み取りました。' + reasonText(r.reason) : ' 画像は保存しました。読み取れなかったので、下で数字を入れてください');
+          li.className = r.applied ? 'ok' : 'warn';
+        }).catch(function (err) { li.textContent = (i + 1) + '/' + list.length + ' 失敗: ' + (err && err.message ? err.message : err); li.className = 'ng'; });
+      });
+      chain.then(load);
+    }
+    ['file', 'gallery'].forEach(function (id) {
+      document.getElementById(id).addEventListener('change', function (ev) { if (ev.target.files.length) handle(ev.target.files); ev.target.value = ''; });
+    });
+
+    function numField(value, placeholder) { return el('input', { type: 'number', min: 0, value: value, placeholder: placeholder }); }
+    function renderStatement(item) {
+      var st = item.statement;
+      var link = el('a', { href: 'https://drive.google.com/file/d/' + st.fileId + '/view', target: '_blank', textContent: '支払調書の画像を開く' });
+      if (st.status === 'applied') {
+        var undo = el('button', { className: 'sub', textContent: '反映を取り消す' });
+        undo.onclick = function () {
+          if (!confirm('この支払調書の反映を取り消します（年末の調整の仕訳が、取消の仕訳で戻ります）。よいですか？')) return;
+          undo.disabled = true;
+          run('undoStatement', st.id).then(function () { say('取り消しました', 'ok'); load(); })
+            .catch(function (err) { undo.disabled = false; say('取り消せません: ' + (err.message || err), 'ng'); });
+        };
+        return el('div', { className: 'card' }, [
+          el('div', { textContent: st.year + '年　' + (st.payer || '（支払者不明）') + '　源泉徴収税額 ' + yen(st.withheld) }),
+          el('div', { className: 'ok', textContent: '売上に自動で反映済みです（' + st.year + '-12-31付け）' }), link, undo,
+        ]);
+      }
+      if (st.status === 'ignored') {
+        return el('div', { className: 'card' }, [el('div', { className: 'muted', textContent: st.year + '年　' + (st.payer || '（支払者不明）') + '　使わないにしました' }), link]);
+      }
+      var year = numField(st.year, '年'); var payer = el('input', { value: st.payer, placeholder: '支払者' });
+      var gross = numField(st.gross, '支払金額（円）'); var withheld = numField(st.withheld, '源泉徴収税額（円）');
+      var select = el('select', {});
+      item.groups.forEach(function (g) {
+        select.appendChild(el('option', { value: g.key, textContent: g.memo + '（' + g.count + '件・入金 ' + yen(g.deposits) + (g.withheld ? '・源泉足し済み ' + yen(g.withheld) : '') + '）' }));
+      });
+      if (item.suggestion) select.value = item.suggestion.key;
+      var info = el('div', { className: 'muted' });
+      var apply = el('button', { textContent: '売上を調整する' });
+      var skip = el('button', { className: 'sub', textContent: '使わない' });
+      function recompute() {
+        var g = item.groups.filter(function (x) { return x.key === select.value; })[0];
+        var w = Number(withheld.value) || 0; var gr = Number(gross.value) || 0;
+        if (st.kind !== 'houshu') { info.textContent = '報酬・料金の支払調書ではありません（種類: ' + st.kind + '）。売上の調整には使えません。'; info.className = 'warn'; apply.disabled = true; return; }
+        if (!g) { info.textContent = st.year + '年の売上の入金が見つかりません。年が合っているか、確かめてください。'; info.className = 'warn'; apply.disabled = true; return; }
+        var remaining = w - g.withheld; var diff = g.deposits - (gr - w);
+        var lines = ['入金の合計 ' + yen(g.deposits) + ' ＋ 源泉税額 ' + yen(w) + ' ＝ ' + yen(g.deposits + w) + '（支払調書の支払金額 ' + yen(gr) + '）'];
+        lines.push(diff === 0 ? '→ 一致しています。' : '→ 差が ' + yen(Math.abs(diff)) + ' あります（年末の未入金・期ずれ・消費税の扱い・別の支払元が混ざっている可能性）。この差は、ここでは調整しません。');
+        lines.push(remaining > 0 ? '売上に足す金額: ' + yen(remaining) + '（事業主貸 ／ 売上高、' + year.value + '-12-31付け）' : 'この支払元の源泉は、すでに反映されています。');
+        info.textContent = lines.join('\n'); info.style.whiteSpace = 'pre-line'; info.className = diff === 0 ? 'ok' : 'warn';
+        apply.disabled = remaining <= 0 || w <= 0;
+      }
+      [select, withheld, gross].forEach(function (c) { c.oninput = recompute; });
+      function save() { return run('editStatement', st.id, { year: year.value, payer: payer.value, gross: gross.value, withheld: withheld.value }); }
+      [year, payer, gross, withheld].forEach(function (c) { c.onchange = function () { save().then(load).catch(function (err) { say('保存できません: ' + (err.message || err), 'ng'); }); }; });
+      apply.onclick = function () {
+        apply.disabled = true; skip.disabled = true;
+        save().then(function () { return run('applyStatement', st.id, select.value); })
+          .then(function (r) { say('売上に反映しました（' + (r.remaining ? yen(r.remaining) : '') + '）', 'ok'); load(); })
+          .catch(function (err) { apply.disabled = false; skip.disabled = false; say('調整できません: ' + (err.message || err), 'ng'); });
+      };
+      skip.onclick = function () { run('ignoreStatement', st.id).then(load).catch(function (err) { say('できません: ' + (err.message || err), 'ng'); }); };
+      var box = el('div', { className: 'card review' }, [
+        el('div', { className: 'muted', textContent: '内容を確かめてください（違うときは、直すと保存されます）' }),
+        el('div', { className: 'row' }, [year, payer]),
+        el('div', { className: 'row' }, [gross, withheld]),
+        el('div', { className: 'muted', textContent: '対応する入金（振込名）' }), el('div', { className: 'row' }, [select]),
+        info, link, el('div', { className: 'row' }, [apply, skip]),
+      ]);
+      recompute();
+      return box;
+    }
+    function load() {
+      run('listStatements').then(function (list) {
+        DATA = list;
+        var box = document.getElementById('list'); box.textContent = '';
+        list.slice().reverse().forEach(function (item) { box.appendChild(renderStatement(item)); });
+        var pending = list.filter(function (i) { return i.statement.status === 'pending'; }).length;
+        say(list.length ? '未反映の支払調書: ' + pending + '件' : '支払調書は、まだありません。撮影してください。');
+      }).catch(function (err) { say('読み込めません: ' + (err.message || err), 'ng'); });
+    }
+    load();
+  </script>
+</body>
+</html>

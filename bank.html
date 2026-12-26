@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>会計</title>
+  <meta name="theme-color" content="#1a73e8">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon-192.png">
+  <script src="config.js"></script>
+  <script src="shim.js"></script>
+  <meta charset="utf-8">
+  <style>
+  body { font-family: sans-serif; margin: 0; padding: 16px; max-width: 560px; color: #202124; }
+  h1 { font-size: 1.1rem; margin: 0 0 8px; } h2 { font-size: 1rem; margin: 20px 0 8px; }
+  nav a { margin-right: 12px; }
+  .card { border: 1px solid #dadce0; border-radius: 10px; padding: 10px; margin: 10px 0; }
+  .card.review { border-color: #f9ab00; background: #fef7e0; }
+  .card.match { border-color: #1a73e8; background: #e8f0fe; }
+  .row { display: flex; gap: 8px; margin: 6px 0; align-items: center; }
+  .row > * { flex: 1; min-width: 0; }
+  input, select { font-size: 1rem; padding: 6px; box-sizing: border-box; }
+  button { font-size: 1rem; padding: 10px 14px; border: 0; border-radius: 8px; background: #1a73e8; color: #fff; }
+  button.sub { background: #5f6368; } button:disabled { opacity: .5; }
+  .muted { color: #5f6368; font-size: .85rem; } .ok { color: #137333; } .ng { color: #c5221f; }
+  table { border-collapse: collapse; width: 100%; font-size: .9rem; } td, th { padding: 4px 6px; border-bottom: 1px solid #eee; }
+  td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+</style>
+
+</head>
+<body>
+  <h1>銀行の明細を取り込む</h1>
+  <nav><a href="home.html">ホーム</a><a href="review.html">仕訳案</a><a href="reports.html">レポート</a></nav>
+  <div class="card">
+    <div class="muted">銀行のサイトにログインすると、1日1回、自動で明細を取り込みます（拡張機能が必要です）。いますぐ取り込むときは、ログインしたタブを開いたまま、下のボタンを押してください。帳簿にある行は除き、残りが下書きになります。</div>
+    <div class="row"><button id="fetchBank">銀行から取り込む</button></div>
+    <div id="msg" class="muted"></div>
+  </div>
+  <div class="card">
+    <strong>自動取り込みの状況</strong>
+    <div id="autoStatus" class="muted">確認しています…</div>
+  </div>
+  <div class="card">
+    <div class="muted">予備: 銀行サイトで「明細(CSV)をダウンロード」したファイルを、自分で選ぶ方法です。</div>
+    <div class="row"><input type="file" id="file" accept=".csv,text/csv"></div>
+  </div>
+  <script>
+    var BRIDGE_ORIGIN = 'https://script.google.com';
+    var ackTimer = null;
+    var AUTO = false; // 注意: エスケープ付きの出力にすると、文字列 'false'（真）になる。エスケープなしの出力を使うこと
+    /** 自動取込のときだけ、終了を拡張機能に知らせる（裏のタブを閉じ、今日の分を済みにするため）。 */
+    function finish(ok) { if (AUTO) window.top.postMessage({ kaikei: 'auto-done', ok: ok }, BRIDGE_ORIGIN); }
+    var REASONS = {
+      'no-bank-tab': '銀行のサイトにログインしたタブが見つかりません。ログインして、入出金明細の画面を開いてから、もう一度押してください。',
+      'reload-bank-tab': '銀行のタブを一度、再読み込み（更新）してから、もう一度押してください。',
+      'lost': '銀行の画面が想定と違います（ログイン前や、別の画面の可能性があります）。メニューが見える画面で、もう一度押してください。',
+      'timeout': '時間内に取得できませんでした。銀行の画面で明細が表示されているかを確認してください。',
+      'not-csv': '銀行から返ってきたものが、明細CSVではありませんでした。',
+      'denied': '許可されませんでした。',
+      'not-allowed-app': 'この拡張機能は、別のウェブアプリを許可済みです。',
+      'extension': '拡張機能との通信に失敗しました。'
+    };
+    function say(text, cls) { var m = document.getElementById('msg'); m.textContent = text; m.className = cls || 'muted'; }
+    function importText(text) {
+      google.script.run
+        .withSuccessHandler(function (r) {
+          document.getElementById('fetchBank').disabled = false;
+          if (!r.ok) { say('取り込めません（何も追加していません）: ' + r.errors.join(' / '), 'ng'); finish(false); return; }
+          var b = r.balance || {};
+          var tail = b.status === 'ok' ? ' 銀行の残高と、帳簿の残高は一致しています。'
+            : b.status === 'pending' ? ' 銀行の残高との差は、登録待ちの下書きで説明できます（登録すると一致します）。'
+            : b.status === 'mismatch' ? ' 注意: 銀行の残高と帳簿の残高に、登録待ちでは説明できない差があります（' + Math.abs(b.unexplained).toLocaleString('ja-JP') + '円）。「照合」で確認してください。' : '';
+          say(r.rows + '行のうち、帳簿にある ' + r.alreadyRecorded + ' 行を除き、' + r.added + ' 件を下書きにしました。「仕訳案」で確認してください。' + tail, b.status === 'mismatch' ? 'ng' : 'ok');
+          finish(true);
+        })
+        .withFailureHandler(function (err) { document.getElementById('fetchBank').disabled = false; say('取り込めません: ' + (err.message || err), 'ng'); finish(false); })
+        .importBankCsvText(text);
+    }
+    document.getElementById('fetchBank').onclick = function () {
+      this.disabled = true;
+      say('銀行の画面から取得しています…（最大1分）');
+      clearTimeout(ackTimer);
+      ackTimer = setTimeout(function () {
+        document.getElementById('fetchBank').disabled = false;
+        say('拡張機能が見つかりません（未導入か、導入後にこのページを開き直していません）。下の「ファイルを選ぶ」方法も使えます。', 'ng');
+        finish(false);
+      }, 2500);
+      window.top.postMessage({ kaikei: 'bank-fetch' }, BRIDGE_ORIGIN);
+    };
+    var EVENTS = { 'start': '開始', 'skip': '見送り', 'done': '成功', 'failed': '失敗', 'timeout': '時間切れ', 'ignored': '無視', 'error': 'エラー' };
+    var SKIPS = { 'no-app': '会計アプリを、まだ許可していません', 'done-today': '今日は、取り込み済みです', 'running': '実行中です', 'cooldown': '直近の失敗から30分以内です' };
+    function jst(ms) { return new Date(ms + 9 * 3600 * 1000).toISOString().replace('T', ' ').slice(5, 16); }
+    function showStatus(s) {
+      var box = document.getElementById('autoStatus');
+      box.textContent = '';
+      if (!s || s.error) { box.textContent = '拡張機能から、状況を取得できませんでした（未導入、または、このページを開き直していません）。'; return; }
+      var st = s.state || {};
+      var head = document.createElement('div');
+      head.textContent = '拡張機能 ' + s.version + '　最後に成功した日: ' + (st.lastDoneDate || 'なし') + (st.lastFailAt ? '　直近の失敗: ' + jst(st.lastFailAt) : '');
+      box.appendChild(head);
+      var log = (s.log || []).slice(-8).reverse();
+      if (!log.length) { var none = document.createElement('div'); none.textContent = '動作記録は、まだありません（ログイン後の画面が開くと、記録が始まります）。'; box.appendChild(none); return; }
+      log.forEach(function (x) {
+        var row = document.createElement('div');
+        row.textContent = jst(x.t) + '　' + (EVENTS[x.e] || x.e) + '　' + (x.e === 'skip' ? (SKIPS[x.d] || x.d) : x.d);
+        box.appendChild(row);
+      });
+    }
+    // 拡張機能の橋渡しは、画面より少し遅れて準備ができることがあるので、答えが来るまで1秒おきに最大8回たずねる。
+    var statusTries = 0, statusAnswered = false;
+    function askStatus() {
+      if (statusAnswered) return;
+      if (statusTries >= 8) { showStatus(null); return; }
+      statusTries++;
+      window.top.postMessage({ kaikei: 'auto-status' }, BRIDGE_ORIGIN);
+      setTimeout(askStatus, 1000);
+    }
+    askStatus();
+    window.addEventListener('message', function (ev) {
+      if (ev.origin !== BRIDGE_ORIGIN || ev.source !== window.top || !ev.data) return;
+      if (ev.data.kaikei === 'auto-status-result') { statusAnswered = true; showStatus(ev.data); return; }
+      if (ev.data.kaikei === 'bank-ack') { clearTimeout(ackTimer); return; }
+      if (ev.data.kaikei !== 'bank-result') return;
+      clearTimeout(ackTimer);
+      if (!ev.data.ok) { document.getElementById('fetchBank').disabled = false; say(REASONS[ev.data.reason] || ('取得できませんでした（' + ev.data.reason + '）'), 'ng'); finish(false); return; }
+      say('取得しました。取り込んでいます…');
+      importText(ev.data.text);
+    });
+    document.getElementById('file').onchange = function (ev) {
+      var f = ev.target.files[0];
+      if (!f) return;
+      say('読み込み中…');
+      var reader = new FileReader();
+      reader.onload = function () {
+        var text;
+        try { text = new TextDecoder('shift_jis').decode(reader.result); } catch (err) { say('文字コードを変換できません', 'ng'); return; }
+        importText(text);
+      };
+      reader.onerror = function () { say('ファイルを読み込めません', 'ng'); };
+      reader.readAsArrayBuffer(f);
+    };
+    // 自動取込（拡張機能が、裏のタブで ?auto=1 つきで開いたとき）: 少し待ってから、ボタンを押したのと同じ処理を始める。
+    if (AUTO) setTimeout(function () { document.getElementById('fetchBank').click(); }, 1500);
+  </script>
+</body>
+</html>

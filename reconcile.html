@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>会計</title>
+  <meta name="theme-color" content="#1a73e8">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon-192.png">
+  <script src="config.js"></script>
+  <script src="shim.js"></script>
+  <meta charset="utf-8">
+  <style>
+  body { font-family: sans-serif; margin: 0; padding: 16px; max-width: 560px; color: #202124; }
+  h1 { font-size: 1.1rem; margin: 0 0 8px; } h2 { font-size: 1rem; margin: 20px 0 8px; }
+  nav a { margin-right: 12px; }
+  .card { border: 1px solid #dadce0; border-radius: 10px; padding: 10px; margin: 10px 0; }
+  .card.review { border-color: #f9ab00; background: #fef7e0; }
+  .card.match { border-color: #1a73e8; background: #e8f0fe; }
+  .row { display: flex; gap: 8px; margin: 6px 0; align-items: center; }
+  .row > * { flex: 1; min-width: 0; }
+  input, select { font-size: 1rem; padding: 6px; box-sizing: border-box; }
+  button { font-size: 1rem; padding: 10px 14px; border: 0; border-radius: 8px; background: #1a73e8; color: #fff; }
+  button.sub { background: #5f6368; } button:disabled { opacity: .5; }
+  .muted { color: #5f6368; font-size: .85rem; } .ok { color: #137333; } .ng { color: #c5221f; }
+  table { border-collapse: collapse; width: 100%; font-size: .9rem; } td, th { padding: 4px 6px; border-bottom: 1px solid #eee; }
+  td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+</style>
+
+  <style>
+    .badge { display: inline-block; padding: 2px 10px; border-radius: 10px; font-size: .85rem; color: #fff; }
+    .badge.ok { background: #137333; } .badge.pending { background: #b06000; } .badge.mismatch { background: #c5221f; } .badge.none { background: #5f6368; }
+    .kv { display: flex; justify-content: space-between; padding: 3px 0; }
+    .row input { width: 9em; }
+  </style>
+</head>
+<body>
+  <h1>照合</h1>
+  <nav><a href="home.html">ホーム</a><a href="review.html">仕訳案</a><a href="bank.html">銀行明細</a><a href="reports.html">レポート</a></nav>
+  <div id="msg" class="muted">読み込み中…</div>
+  <div id="bank"></div>
+  <div id="history"></div>
+  <div id="cards"></div>
+
+  <script>
+    function run(fn) {
+      var args = Array.prototype.slice.call(arguments, 1);
+      return new Promise(function (resolve, reject) {
+        var r = google.script.run.withSuccessHandler(resolve).withFailureHandler(reject);
+        r[fn].apply(r, args);
+      });
+    }
+    function el(tag, props, children) {
+      var e = document.createElement(tag);
+      Object.keys(props || {}).forEach(function (k) { e[k] = props[k]; });
+      (children || []).forEach(function (c) { e.appendChild(typeof c === 'string' ? document.createTextNode(c) : c); });
+      return e;
+    }
+    function yen(n) { return Number(n).toLocaleString('ja-JP') + '円'; }
+    function say(text, cls) { var m = document.getElementById('msg'); m.textContent = text; m.className = cls || 'muted'; }
+    function kv(label, value, cls) { return el('div', { className: 'kv' }, [el('span', { textContent: label }), el('span', { className: cls || '', textContent: value })]); }
+    function badge(kind, text) { return el('span', { className: 'badge ' + kind, textContent: text }); }
+
+    var BANK_TEXT = {
+      ok: ['ok', '一致'], pending: ['pending', '登録すれば一致'], mismatch: ['mismatch', '要確認'], 'no-data': ['none', 'データなし'],
+    };
+    function renderBank(b) {
+      var box = document.getElementById('bank'); box.textContent = '';
+      if (!b) { box.appendChild(el('div', { className: 'card muted', textContent: '銀行の口座が設定されていません（applyConfig を実行してください）' })); return; }
+      var c = b.check; var t = BANK_TEXT[c.status] || BANK_TEXT['no-data'];
+      var card = el('div', { className: 'card' }, [el('div', {}, [el('strong', { textContent: b.name + '　' }), badge(t[0], t[1])])]);
+      if (c.status === 'no-data') {
+        card.appendChild(el('div', { className: 'muted', textContent: '銀行の明細を取り込むと、その最後の行の残高と、帳簿の残高を比べます。「銀行明細」で、取り込んでください。' }));
+      } else {
+        card.appendChild(kv('銀行の残高（' + c.asOf + ' 時点）', yen(c.bankBalance)));
+        card.appendChild(kv('帳簿の残高（同じ日付まで）', yen(c.bookBalance)));
+        card.appendChild(kv('差（銀行 − 帳簿）', yen(c.diff)));
+        if (c.pendingCount > 0) card.appendChild(kv('登録待ちの下書き（' + c.pendingCount + '件）の入出金の合計', yen(c.pendingNet)));
+        if (c.status === 'pending') card.appendChild(el('div', { className: 'muted', textContent: '差は、登録待ちの下書きで説明できます。「仕訳案」で登録すると、一致します。' }));
+        if (c.status === 'mismatch') card.appendChild(el('div', { className: 'ng', textContent: '登録待ちでは説明できない差が、' + yen(Math.abs(c.unexplained)) + ' あります（' + (c.unexplained > 0 ? '銀行のほうが多い: 帳簿にない入金、または記録した出金の取り過ぎ' : '帳簿のほうが多い: 銀行にない入金の記録、または記録していない出金') + ' の可能性）。' }));
+      }
+      box.appendChild(card);
+    }
+
+    function renderHistory(h) {
+      var box = document.getElementById('history'); box.textContent = '';
+      if (!h) return;
+      var card = el('div', { className: 'card' }, [el('strong', { textContent: '日ごとの残高の比較（銀行 − 帳簿 − 登録待ち）' })]);
+      card.appendChild(el('div', { className: 'muted', textContent: '記録: ' + h.from + ' 〜 ' + h.to + '（' + h.count + '日分）。取り込むたびに、増えます。' }));
+      if (h.baseline !== 0) card.appendChild(el('div', { className: 'ng', textContent: '最初の日（' + h.from + '）から、すでに ' + yen(h.baseline) + ' の差があります。この日より前から続く差です（期首の残高や、それ以前の登録もれの可能性）。' }));
+      if (!h.jumps.length) {
+        card.appendChild(el('div', { className: h.baseline === 0 ? 'ok' : 'muted', textContent: h.baseline === 0 ? '記録した期間は、毎日、帳簿と合っています。' : 'その後、差の変化した日はありません。' }));
+      } else {
+        card.appendChild(el('div', { className: 'ng', textContent: '差が変わった日:' }));
+        h.jumps.forEach(function (j) {
+          card.appendChild(kv(j.date, (j.jump > 0 ? '+' : '−') + yen(Math.abs(j.jump)) + '（銀行 ' + yen(j.bank) + '／帳簿 ' + yen(j.book) + '）', 'ng'));
+        });
+        card.appendChild(el('div', { className: 'muted', textContent: '＋は、銀行のほうが多い（帳簿にない入金など）。−は、帳簿のほうが多い（銀行にない出金の記録など）。その日の銀行の明細と、帳簿を見比べてください。' }));
+      }
+      box.appendChild(card);
+    }
+
+    var CARD_TEXT = { ok: ['ok', '一致'], pending: ['pending', '登録すれば一致'], mismatch: ['mismatch', '要確認'], 'no-bill': ['none', '請求額が未入力'] };
+    function renderCards(cards) {
+      var box = document.getElementById('cards'); box.textContent = '';
+      cards.forEach(function (card) {
+        box.appendChild(el('h2', { textContent: card.name + 'の請求額' }));
+        box.appendChild(el('div', { className: 'muted', textContent: 'カード会社から毎月届く「ご請求金額のご案内」のメールから、請求額が自動で入ります。メールが届いていない月は、手で入れられます。カード通知の合計と、突き合わせます。' }));
+        if (!card.rows.length) box.appendChild(el('div', { className: 'card muted', textContent: 'カードの利用が、まだありません。' }));
+        card.rows.forEach(function (r) {
+          var t = CARD_TEXT[r.status];
+          var input = el('input', { type: 'number', min: 0, value: r.billAmount === null ? '' : r.billAmount, placeholder: '請求額（円）' });
+          var save = el('button', { textContent: '保存' });
+          save.onclick = function () {
+            save.disabled = true;
+            run('saveCardBill', card.cardAccount, r.payDate, input.value).then(load)
+              .catch(function (err) { save.disabled = false; say('保存できません: ' + (err.message || err), 'ng'); });
+          };
+          var body = el('div', { className: 'card' }, [
+            el('div', {}, [el('strong', { textContent: r.payDate + '払い　' }), badge(t[0], t[1])]),
+            kv('登録済みの利用の合計', yen(r.registered)),
+          ]);
+          if (r.pendingCount > 0) body.appendChild(kv('登録待ち（' + r.pendingCount + '件）の合計', yen(r.pending)));
+          body.appendChild(el('div', { className: 'row' }, [input, save]));
+          if (r.status === 'pending') body.appendChild(el('div', { className: 'muted', textContent: '請求額は、登録済み＋登録待ちの合計と同じです。「仕訳案」で登録すると、一致します。' }));
+          if (r.status === 'mismatch') body.appendChild(el('div', { className: 'ng', textContent: '差が ' + yen(Math.abs(r.diff)) + ' あります（' + (r.hint === 'missing' ? '請求のほうが多い: カード通知の取りこぼしや、通知のないお支払いの可能性' : '請求のほうが少ない: 二重登録や、返品・取消の可能性') + '）。' }));
+          box.appendChild(body);
+        });
+      });
+    }
+
+    function load() {
+      run('getReconcile').then(function (r) {
+        renderBank(r.bank); renderHistory(r.history); renderCards(r.cards);
+        var problems = (r.bank && r.bank.check.status === 'mismatch' ? 1 : 0) + r.cards.reduce(function (n, c) { return n + c.rows.filter(function (x) { return x.status === 'mismatch'; }).length; }, 0);
+        say(problems ? '要確認が ' + problems + '件あります' : '要確認はありません', problems ? 'ng' : 'ok');
+      }).catch(function (err) { say('読み込めません: ' + (err.message || err), 'ng'); });
+    }
+    load();
+  </script>
+</body>
+</html>

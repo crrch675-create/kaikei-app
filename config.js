@@ -1,0 +1,1 @@
+window.KAIKEI_CONFIG = {"clientId":"579074391180-os3acbrkmusl6fpek4bcu3cgg925lg9l.apps.googleusercontent.com","apiUrl":"https://script.google.com/macros/s/AKfycbxQ08v2EjyImf0pPIe0YAQ-b-S9IKCmZBRhcKkO_utKEfVgociUP6jJOVxTq5CbxlkAew/exec"};

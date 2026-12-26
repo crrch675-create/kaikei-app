@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>会計</title>
+  <meta name="theme-color" content="#1a73e8">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon-192.png">
+  <script src="config.js"></script>
+  <script src="shim.js"></script>
+  <meta charset="utf-8">
+  <style>
+  body { font-family: sans-serif; margin: 0; padding: 16px; max-width: 560px; color: #202124; }
+  h1 { font-size: 1.1rem; margin: 0 0 8px; } h2 { font-size: 1rem; margin: 20px 0 8px; }
+  nav a { margin-right: 12px; }
+  .card { border: 1px solid #dadce0; border-radius: 10px; padding: 10px; margin: 10px 0; }
+  .card.review { border-color: #f9ab00; background: #fef7e0; }
+  .card.match { border-color: #1a73e8; background: #e8f0fe; }
+  .row { display: flex; gap: 8px; margin: 6px 0; align-items: center; }
+  .row > * { flex: 1; min-width: 0; }
+  input, select { font-size: 1rem; padding: 6px; box-sizing: border-box; }
+  button { font-size: 1rem; padding: 10px 14px; border: 0; border-radius: 8px; background: #1a73e8; color: #fff; }
+  button.sub { background: #5f6368; } button:disabled { opacity: .5; }
+  .muted { color: #5f6368; font-size: .85rem; } .ok { color: #137333; } .ng { color: #c5221f; }
+  table { border-collapse: collapse; width: 100%; font-size: .9rem; } td, th { padding: 4px 6px; border-bottom: 1px solid #eee; }
+  td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+</style>
+
+</head>
+<body>
+  <h1>売上の源泉徴収</h1>
+  <nav><a href="home.html">ホーム</a><a href="review.html">仕訳案</a><a href="reports.html">レポート</a><a href="statement.html">支払調書</a></nav>
+  <div class="card">
+    <div class="muted">入金が、源泉徴収された後の金額のとき、「源泉税額」を足すと、売上が源泉前の金額になり、源泉税額は「事業主貸」に入ります（元の仕訳は残り、取消＋新規で直ります）。見込みは、消費税を別に請求している場合などで、実際と違うことがあります。確定額は、支払通知書や、1月ごろの支払調書で確かめて、入れてください。</div>
+    <div id="summary" class="row"></div>
+    <div class="row"><input type="text" id="filter" placeholder="メモで絞り込み（例: 支払元の名前の一部）"></div>
+    <div id="msg" class="muted">読み込み中…</div>
+  </div>
+  <div id="list"></div>
+
+  <script>
+    var DATA = null;
+    function run(fn) {
+      var args = Array.prototype.slice.call(arguments, 1);
+      return new Promise(function (resolve, reject) {
+        var r = google.script.run.withSuccessHandler(resolve).withFailureHandler(reject);
+        r[fn].apply(r, args);
+      });
+    }
+    function el(tag, props, children) {
+      var e = document.createElement(tag);
+      Object.keys(props || {}).forEach(function (k) { e[k] = props[k]; });
+      (children || []).forEach(function (c) { e.appendChild(typeof c === 'string' ? document.createTextNode(c) : c); });
+      return e;
+    }
+    function yen(n) { return Number(n).toLocaleString('ja-JP') + '円'; }
+    function say(text, cls) { var m = document.getElementById('msg'); m.textContent = text; m.className = cls || 'muted'; }
+
+    function renderItem(s) {
+      var input = el('input', { type: 'number', min: 1, placeholder: '源泉税額（円）' });
+      var fill = el('button', { className: 'sub', textContent: '見込みを入れる' });
+      var ok = el('button', { textContent: '源泉を足す' });
+      var note = el('div', { className: 'muted' });
+      fill.onclick = function () {
+        input.value = s.estimate.withheld;
+        note.textContent = '見込み: 支払額 ' + yen(s.estimate.gross) + '、源泉税額 ' + yen(s.estimate.withheld) + (s.estimate.exact ? '（10.21%・100万円超は20.42%で逆算）' : '（ぴったり合う額がなく、近い額です）');
+      };
+      ok.onclick = function () {
+        var w = Number(input.value);
+        if (!w) { note.textContent = '源泉税額を入れてください。'; return; }
+        ok.disabled = true;
+        run('applyWithholdingToEntry', s.id, w)
+          .then(function () { say('源泉を足しました（' + s.date + '）', 'ok'); load(); })
+          .catch(function (err) { ok.disabled = false; say('足せません: ' + (err.message || err), 'ng'); });
+      };
+      return el('div', { className: 'card', 'data-memo': s.memo || '' }, [
+        el('div', { textContent: s.date + '　' + yen(s.net) }),
+        el('div', { className: 'muted', textContent: s.memo || '' }),
+        el('div', { className: 'row' }, [input, fill, ok]),
+        note,
+      ]);
+    }
+    function render() {
+      var list = document.getElementById('list'); list.textContent = '';
+      var q = document.getElementById('filter').value.trim();
+      DATA.sales.filter(function (s) { return !q || (s.memo || '').indexOf(q) !== -1; }).forEach(function (s) { list.appendChild(renderItem(s)); });
+      var sm = DATA.summary;
+      document.getElementById('summary').textContent = '源泉つきに直した分: ' + sm.count + '件、源泉税額の合計 ' + yen(sm.totalWithheld);
+      say(DATA.year + '年の、源泉を足せる売上の入金: ' + DATA.sales.length + '件');
+    }
+    function load() {
+      run('getWithholdingPage').then(function (d) { DATA = d; render(); })
+        .catch(function (err) { say('読み込めません: ' + (err.message || err), 'ng'); });
+    }
+    document.getElementById('filter').oninput = function () { if (DATA) render(); };
+    load();
+  </script>
+</body>
+</html>

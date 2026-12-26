@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>会計</title>
+  <meta name="theme-color" content="#1a73e8">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon-192.png">
+  <script src="config.js"></script>
+  <script src="shim.js"></script>
+  <meta charset="utf-8">
+  <style>
+  body { font-family: sans-serif; margin: 0; padding: 16px; max-width: 560px; color: #202124; }
+  h1 { font-size: 1.1rem; margin: 0 0 8px; } h2 { font-size: 1rem; margin: 20px 0 8px; }
+  nav a { margin-right: 12px; }
+  .card { border: 1px solid #dadce0; border-radius: 10px; padding: 10px; margin: 10px 0; }
+  .card.review { border-color: #f9ab00; background: #fef7e0; }
+  .card.match { border-color: #1a73e8; background: #e8f0fe; }
+  .row { display: flex; gap: 8px; margin: 6px 0; align-items: center; }
+  .row > * { flex: 1; min-width: 0; }
+  input, select { font-size: 1rem; padding: 6px; box-sizing: border-box; }
+  button { font-size: 1rem; padding: 10px 14px; border: 0; border-radius: 8px; background: #1a73e8; color: #fff; }
+  button.sub { background: #5f6368; } button:disabled { opacity: .5; }
+  .muted { color: #5f6368; font-size: .85rem; } .ok { color: #137333; } .ng { color: #c5221f; }
+  table { border-collapse: collapse; width: 100%; font-size: .9rem; } td, th { padding: 4px 6px; border-bottom: 1px solid #eee; }
+  td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+</style>
+
+</head>
+<body>
+  <h1>仕訳案の確認</h1>
+  <nav><a href="home.html">ホーム</a><a href="capture.html">撮影</a><a href="reports.html">レポート</a><a href="bank.html">銀行明細</a></nav>
+  <div id="msg" class="muted">読み込み中…</div>
+  <div id="drafts"></div>
+  <div id="due"></div>
+  <h2>仕訳を手で追加</h2>
+  <div id="manual" class="card"></div>
+  <h2>最近の仕訳</h2>
+  <div id="recent"></div>
+
+  <script>
+    var ACCOUNTS = [];
+    var NAME = {};
+    function run(fn) {
+      var args = Array.prototype.slice.call(arguments, 1);
+      return new Promise(function (resolve, reject) {
+        var r = google.script.run.withSuccessHandler(resolve).withFailureHandler(reject);
+        r[fn].apply(r, args);
+      });
+    }
+    function el(tag, props, children) {
+      var e = document.createElement(tag);
+      Object.keys(props || {}).forEach(function (k) { e[k] = props[k]; });
+      (children || []).forEach(function (c) { e.appendChild(typeof c === 'string' ? document.createTextNode(c) : c); });
+      return e;
+    }
+    var CTX = null;
+    function accountSelect(value, side) {
+      var s = el('select', {}, [el('option', { value: '', textContent: '（科目を選ぶ）' })]);
+      function add(parent, codes) {
+        codes.forEach(function (c) { if (NAME[c]) parent.appendChild(el('option', { value: c, textContent: NAME[c] })); });
+      }
+      var g = CTX && CTX[side];
+      if (g) {
+        var p = el('optgroup', { label: 'よく使う' }); add(p, g.priority); s.appendChild(p);
+        var o = el('optgroup', { label: 'その他の科目' }); add(o, g.others); s.appendChild(o);
+      } else {
+        add(s, ACCOUNTS.map(function (a) { return a.code; }));
+      }
+      s.value = value || '';
+      return s;
+    }
+    function yen(n) { return Number(n).toLocaleString('ja-JP') + '円'; }
+    function say(text, cls) { var m = document.getElementById('msg'); m.textContent = text; m.className = cls || 'muted'; }
+
+    // 決まっている側は、名前だけを出し、「変更」を押したときだけ選べるようにする。
+    function sideControl(label, side, value, fixed) {
+      var holder = el('div', { className: 'row' });
+      var state = { value: value || '', select: null };
+      function showSelect() {
+        state.select = accountSelect(state.value, side);
+        holder.textContent = '';
+        holder.appendChild(el('span', { textContent: label }));
+        holder.appendChild(state.select);
+      }
+      if (fixed && value) {
+        var change = el('a', { href: '#', textContent: '変更' });
+        change.onclick = function (ev) { ev.preventDefault(); showSelect(); };
+        holder.appendChild(el('span', { textContent: label }));
+        holder.appendChild(el('span', { textContent: NAME[value] || value }));
+        holder.appendChild(change);
+      } else {
+        showSelect();
+      }
+      return { node: holder, get value() { return state.select ? state.select.value : state.value; } };
+    }
+    // レシートの貸方は、支払方法として選ぶ。
+    function paymentControl(value) {
+      var s = el('select', {});
+      var choices = CTX.paymentChoices.slice();
+      if (value && !choices.some(function (c) { return c.code === value; })) choices.push({ label: NAME[value] || value, code: value });
+      choices.forEach(function (c) { s.appendChild(el('option', { value: c.code, textContent: c.label })); });
+      s.value = value || (choices[0] && choices[0].code) || '';
+      return { node: el('div', { className: 'row' }, [el('span', { textContent: '支払方法' }), s]), get value() { return s.value; } };
+    }
+
+    function renderDraft(d) {
+      var memo = el('input', { value: d.memo || '', placeholder: 'メモ' });
+      var amount = el('input', { type: 'number', value: d.amount, min: 1 });
+      var date = el('input', { type: 'date', value: d.date });
+      // 決まっている側: カード・銀行の、カード未払金・預金の側
+      var fixedSet = (CTX.cardAccount ? [CTX.cardAccount] : []).concat(CTX.cashAccounts || []);
+      var isReceipt = d.source === 'receipt';
+      var fixedSide = null;
+      if (!isReceipt) {
+        if (d.suggestedCredit && fixedSet.indexOf(d.suggestedCredit) !== -1) fixedSide = 'credit';
+        else if (d.suggestedDebit && fixedSet.indexOf(d.suggestedDebit) !== -1) fixedSide = 'debit';
+      }
+      var debit = sideControl('借方', 'debit', d.suggestedDebit, fixedSide === 'debit');
+      var credit = isReceipt ? paymentControl(d.suggestedCredit) : sideControl('貸方', 'credit', d.suggestedCredit, fixedSide === 'credit');
+      var otherSide = fixedSide === 'debit' ? 'credit' : 'debit';
+      var button = el('button', { textContent: '登録' });
+      var warn = el('div', { className: 'ng' });
+      var head = (d.needsReview ? '要確認　' : '') + (d.label || d.source) + (d.time ? '　' + d.time : '');
+      var card = el('div', { className: 'card' + (d.needsReview ? ' review' : '') }, [
+        el('div', { className: 'muted', textContent: head }),
+        el('div', { className: 'row' }, [date, amount]),
+        el('div', { className: 'row' }, [memo]),
+      ]);
+      if (d.product) card.appendChild(el('div', { className: 'muted', textContent: 'Amazonの注文 ' + d.amazonOrderId + ': ' + d.product }));
+      if (d.history && d.history.length) {
+        card.appendChild(el('div', { className: 'muted', textContent: '同じ取引先の過去: ' + d.history.map(function (h) { return (NAME[h[otherSide]] || '?') + ' ×' + h.count; }).join(' ／ ') }));
+      }
+      (d.matches || []).forEach(function (m) {
+        var box = el('div', { className: 'card match' }, [
+          el('div', { textContent: '同じ取引かも: ' + m.date + '　' + (m.memo || '') + '　' + yen(m.amount) + '（借方 ' + (NAME[m.debit] || '?') + ' ／ 貸方 ' + (NAME[m.credit] || '?') + '）' }),
+          el('div', { className: 'muted', textContent: isReceipt ? 'まとめると、この登録にレシートの画像が付きます。新しい仕訳は増えません。' : 'まとめると、この登録の貸方が「' + (NAME[d.suggestedCredit] || '?') + '」に変わり、レシートの画像は残ります。新しい仕訳は増えません。' }),
+        ]);
+        var yes = el('button', { textContent: '同じ取引としてまとめる' });
+        var no = el('button', { className: 'sub', textContent: '別の取引' });
+        yes.onclick = function () {
+          yes.disabled = true; no.disabled = true;
+          var choices = isReceipt && debit.value ? { debit: debit.value } : {};
+          run('mergeDraft', d.sourceKey, m.entryId, choices)
+            .then(function () { card.remove(); say('まとめました（既存の仕訳を、取消＋新規で直しました）', 'ok'); })
+            .catch(function (err) { yes.disabled = false; no.disabled = false; say('まとめられません: ' + (err.message || err), 'ng'); });
+        };
+        no.onclick = function () { run('dismissMatch', d.sourceKey, m.entryId).then(function () { box.remove(); }); };
+        box.appendChild(yes); box.appendChild(no);
+        card.appendChild(box);
+      });
+      card.appendChild(debit.node);
+      card.appendChild(credit.node);
+      (d.evidenceIds || []).forEach(function (id) {
+        card.appendChild(el('a', { href: 'https://drive.google.com/file/d/' + id + '/view', target: '_blank', textContent: 'レシートを開く　' }));
+      });
+      card.appendChild(warn);
+      card.appendChild(button);
+      var warned = false;
+      function register() {
+        button.disabled = true;
+        run('approveDraft', d.sourceKey, {
+          debit: debit.value || undefined, credit: credit.value || undefined,
+          memo: memo.value, amount: Number(amount.value), date: date.value,
+        }).then(function () { card.remove(); say('登録しました', 'ok'); })
+          .catch(function (err) { button.disabled = false; say('登録できません: ' + (err.message || err), 'ng'); });
+      }
+      button.onclick = function () {
+        // 「現金」から払う登録で、現金がマイナスになるときは、1回だけ警告する（個人のお金なら、事業主借にする）
+        if (!warned && CTX.cashCode && credit.value === CTX.cashCode) {
+          button.disabled = true;
+          run('checkCashAfter', date.value, Number(amount.value)).then(function (r) {
+            button.disabled = false;
+            if (r.balanceAfter < 0) {
+              warned = true;
+              warn.textContent = '現金の残高が ' + yen(r.balanceAfter) + ' になります。個人のお金で払ったなら、支払方法を「個人のお金」にしてください。このまま登録するなら、もう一度「登録」を押してください。';
+            } else { register(); }
+          }).catch(function (err) { button.disabled = false; say('確認できません: ' + (err.message || err), 'ng'); });
+          return;
+        }
+        register();
+      };
+      return card;
+    }
+
+    function renderRecent(item) {
+      var e = item.entry;
+      var d = e.lines.filter(function (l) { return l.side === 'debit'; });
+      var c = e.lines.filter(function (l) { return l.side === 'credit'; });
+      var title = e.date + '　' + (e.memo || '') + '　' + yen(d.reduce(function (s, l) { return s + l.amount; }, 0));
+      var card = el('div', { className: 'card' }, [
+        el('div', { textContent: title }),
+        el('div', { className: 'muted', textContent: d.map(function (l) { return NAME[l.account]; }).join('・') + ' ／ ' + c.map(function (l) { return NAME[l.account]; }).join('・') + (e.reverses ? '（取消）' : '') }),
+      ]);
+      if (item.locked) { card.appendChild(el('div', { className: 'muted', textContent: '直せません（取消済み、または取消仕訳）' })); return card; }
+      if (e.lines.length !== 2) { card.appendChild(el('div', { className: 'muted', textContent: '明細が3行以上の仕訳は、ここでは直せません' })); return card; }
+      var fix = el('button', { className: 'sub', textContent: '直す' });
+      fix.onclick = function () {
+        fix.remove();
+        var date = el('input', { type: 'date', value: e.date });
+        var amount = el('input', { type: 'number', value: d[0].amount, min: 1 });
+        var memo = el('input', { value: e.memo || '' });
+        var debit = accountSelect(d[0].account, 'debit');
+        var credit = accountSelect(c[0].account, 'credit');
+        var ok = el('button', { textContent: '訂正を登録（取消＋新規）' });
+        ok.onclick = function () {
+          ok.disabled = true;
+          var amt = Number(amount.value);
+          var cp = d[0].counterparty;
+          run('correctEntryById', e.id, {
+            date: date.value, memo: memo.value,
+            lines: [{ side: 'debit', account: debit.value, amount: amt, counterparty: cp }, { side: 'credit', account: credit.value, amount: amt }],
+          }).then(function () { say('訂正しました（元の仕訳は残り、取消と新しい仕訳が追加されました）', 'ok'); load(); })
+            .catch(function (err) { ok.disabled = false; say('訂正できません: ' + (err.message || err), 'ng'); });
+        };
+        [el('div', { className: 'row' }, [date, amount]), el('div', { className: 'row' }, [memo]),
+          el('div', { className: 'row' }, [debit, credit]), ok].forEach(function (n) { card.appendChild(n); });
+      };
+      card.appendChild(fix);
+      return card;
+    }
+
+    function today() {
+      var d = new Date();
+      return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
+    }
+    function renderDue(item) {
+      var date = el('input', { type: 'date', value: item.payDate });
+      var button = el('button', { textContent: '支払った（' + NAME[item.bankAccount] + 'で記録）' });
+      button.onclick = function () {
+        button.disabled = true;
+        run('addManualEntry', { date: date.value, memo: 'カード支払い', debit: item.cardAccount, credit: item.bankAccount, amount: item.total })
+          .then(function () { say('支払いを登録しました', 'ok'); load(); })
+          .catch(function (err) { button.disabled = false; say('登録できません: ' + (err.message || err), 'ng'); });
+      };
+      return el('div', { className: 'card' }, [
+        el('div', { textContent: item.payDate + ' 支払予定　' + yen(item.total) + '（' + NAME[item.cardAccount] + '）' }),
+        el('div', { className: 'row' }, [date, button]),
+      ]);
+    }
+    function renderManual() {
+      var box = document.getElementById('manual'); box.textContent = '';
+      var date = el('input', { type: 'date', value: today() });
+      var memo = el('input', { type: 'text', placeholder: 'メモ（例: 生活費の移動）' });
+      var debit = accountSelect('', 'debit'); var credit = accountSelect('', 'credit');
+      var amount = el('input', { type: 'text', inputMode: 'numeric', placeholder: '金額（円）' });
+      var ok = el('button', { textContent: '追加する' });
+      ok.onclick = function () {
+        ok.disabled = true;
+        run('addManualEntry', { date: date.value, memo: memo.value, debit: debit.value, credit: credit.value, amount: amount.value })
+          .then(function () { say('仕訳を追加しました', 'ok'); load(); })
+          .catch(function (err) { ok.disabled = false; say('追加できません: ' + (err.message || err), 'ng'); });
+      };
+      [el('div', { className: 'muted', textContent: '借方（増える側・使った側）と貸方（減る側・出どころ）を選びます。例: 事業主貸 ← 預金口座' }),
+        el('div', { className: 'row' }, [date, memo]),
+        el('div', { className: 'row' }, [debit, credit, amount]), ok].forEach(function (n) { box.appendChild(n); });
+    }
+
+    function load() {
+      Promise.all([run('getAccounts'), run('listDrafts'), run('listRecentEntries', 30), run('listCardDue'), run('getReviewContext')]).then(function (r) {
+        ACCOUNTS = r[0]; NAME = {}; ACCOUNTS.forEach(function (a) { NAME[a.code] = a.name; });
+        CTX = r[4];
+        var drafts = document.getElementById('drafts'); drafts.textContent = '';
+        r[1].forEach(function (d) { drafts.appendChild(renderDraft(d)); });
+        var due = document.getElementById('due'); due.textContent = '';
+        if (r[3].length) due.appendChild(el('h2', { textContent: 'カードの支払予定' }));
+        r[3].forEach(function (i) { due.appendChild(renderDue(i)); });
+        renderManual();
+        var recent = document.getElementById('recent'); recent.textContent = '';
+        r[2].forEach(function (i) { recent.appendChild(renderRecent(i)); });
+        say(r[1].length ? r[1].length + '件の仕訳案があります' : '確認待ちの仕訳案はありません');
+      }).catch(function (err) { say('読み込めません: ' + (err.message || err), 'ng'); });
+    }
+    load();
+  </script>
+</body>
+</html>
