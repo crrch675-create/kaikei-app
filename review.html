@@ -156,6 +156,18 @@
       });
       card.appendChild(warn);
       card.appendChild(button);
+      var remove = el('button', { className: 'sub', textContent: '削除' });
+      remove.style.marginLeft = '16px';
+      var armed = false;
+      remove.onclick = function () {
+        // 押し間違いを防ぐため、2回押して削除する
+        if (!armed) { armed = true; remove.textContent = 'もう一度押すと削除'; return; }
+        remove.disabled = true; button.disabled = true;
+        run('dismissDraft', d.sourceKey)
+          .then(function () { card.remove(); say('削除しました（帳簿には入りません）', 'ok'); })
+          .catch(function (err) { remove.disabled = false; button.disabled = false; say('削除できません: ' + (err.message || err), 'ng'); });
+      };
+      card.appendChild(remove);
       var warned = false;
       function register() {
         button.disabled = true;
