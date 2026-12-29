@@ -26,11 +26,20 @@
   td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
 </style>
 
+  <style>
+    body { max-width: 960px; }
+    .scroll { overflow-x: auto; }
+    .scroll table { white-space: nowrap; }
+    .scroll th, .scroll td:first-child { background: #fff; }
+    .scroll td:first-child, .scroll th:first-child { position: sticky; left: 0; text-align: left; }
+    tr.total td { font-weight: bold; }
+  </style>
 </head>
 <body>
   <h1>月次レポート</h1>
   <style>body{padding-bottom:88px}.tabbar{position:fixed;left:0;right:0;bottom:0;display:flex;max-width:600px;background:#fff;border-top:1px solid #dadce0;z-index:100;padding-bottom:env(safe-area-inset-bottom)}.tabbar>a,.tabbar>details{flex:1;text-align:center;font-size:.75rem}.tabbar a,.tabbar summary{display:block;margin:0;padding:8px 2px;color:#5f6368;text-decoration:none;cursor:pointer;list-style:none}.tabbar summary::-webkit-details-marker{display:none}.tabbar i{display:block;font-style:normal;font-size:1.3rem;line-height:1.5}.tabbar .on{color:#1a73e8;font-weight:bold;background:#e8f0fe}.tabbar .sheet{position:absolute;right:4px;bottom:100%;width:200px;background:#fff;border:1px solid #dadce0;border-radius:12px;box-shadow:0 4px 16px rgba(0,0,0,.2);overflow:hidden;text-align:left}.tabbar .sheet a{padding:14px 16px;font-size:1rem}</style><div class="tabbar"><a href="home.html"><i>🏠</i>ホーム</a><a href="capture.html"><i>📷</i>撮る</a><a href="review.html"><i>✅</i>仕訳案</a><a href="reports.html" class="on" aria-current="page"><i>📊</i>レポート</a><details><summary><i>☰</i>その他</summary><div class="sheet"><a href="bank.html">銀行明細</a><a href="reconcile.html">照合</a><a href="advisor.html">AIに相談</a><a href="statement.html">支払調書</a><a href="withholding.html">源泉徴収</a><a href="evidence.html">証憑検索</a></div></details></div>
-  <div class="row"><input id="ym" type="month"><button id="go">表示</button></div>
+  <div class="row"><input id="from" type="month" aria-label="開始の月"><span style="flex:0">〜</span><input id="to" type="month" aria-label="終了の月"></div>
+  <div class="row"><button id="go">表示</button></div>
   <div id="msg" class="muted"></div>
   <div id="out"></div>
 
@@ -42,61 +51,64 @@
       return e;
     }
     function yen(n) { return Number(n).toLocaleString('ja-JP'); }
-    function table(rows) {
-      return el('table', {}, rows.map(function (r) {
-        return el('tr', {}, r.map(function (c, i) { return el(i === 0 ? 'td' : 'td', { className: i === 0 ? '' : 'n', textContent: c }); }));
-      }));
+    // lines: [見出し, 月ごとの値, 合計の欄, 太字か]
+    function grid(months, totalLabel, lines) {
+      var years = months.some(function (m) { return m.slice(0, 4) !== months[0].slice(0, 4); });
+      var head = [''].concat(months.map(function (m) { return (years ? m.slice(0, 4) + '/' : '') + Number(m.slice(5)) + '月'; }));
+      if (totalLabel) head.push(totalLabel);
+      var rows = [el('tr', {}, head.map(function (h, i) { return el('th', { className: i ? 'n' : '', textContent: h }); }))];
+      lines.forEach(function (l) {
+        var cells = [el('td', { textContent: l[0] })].concat(l[1].map(function (v) { return el('td', { className: 'n', textContent: yen(v) }); }));
+        if (totalLabel) cells.push(el('td', { className: 'n', textContent: l[2] === undefined ? '' : yen(l[2]) }));
+        rows.push(el('tr', { className: l[3] ? 'total' : '' }, cells));
+      });
+      return el('div', { className: 'scroll' }, [el('table', {}, rows)]);
     }
     function render(data) {
       var out = document.getElementById('out');
       out.textContent = '';
-      var n = data.names;
-      out.appendChild(el('h2', { textContent: data.year + '年' + data.month + '月の損益' }));
-      var pl = [['売上など', yen(data.pl.totalRevenue)]];
-      data.pl.revenue.forEach(function (r) { pl.push(['　' + n[r.code], yen(r.amount)]); });
-      pl.push(['経費', yen(data.pl.totalExpense)]);
-      data.pl.expense.forEach(function (r) { pl.push(['　' + n[r.code], yen(r.amount)]); });
-      pl.push(['利益', yen(data.pl.netIncome)]);
-      out.appendChild(table(pl));
+      var n = data.names, months = data.months, pl = data.pl, bs = data.bs, cf = data.cashflow;
+      function items(rows) { return rows.map(function (r) { return ['　' + (n[r.code] || r.code), r.values, r.total]; }); }
+      function total(label, x) { return [label, x.values, x.total, true]; }
+      function add(title, node) { out.appendChild(el('h2', { textContent: title })); out.appendChild(node); }
 
-      out.appendChild(el('h2', { textContent: '月末の貸借' }));
-      out.appendChild(table([
-        ['資産', yen(data.bs.assets)], ['負債（カード未払など）', yen(data.bs.liabilities)],
-        ['純資産', yen(data.bs.equity)], ['当期の利益', yen(data.bs.currentNetIncome)],
-      ]));
+      add('損益', grid(months, '合計', [total('売上など', pl.totalRevenue)].concat(
+        items(pl.revenue), [total('経費', pl.totalExpense)], items(pl.expense), [total('利益', pl.netIncome)])));
 
-      out.appendChild(el('h2', { textContent: '資金繰り（カードは支払日にまとめて表示）' }));
-      data.cashflow.forEach(function (m) {
-        var box = el('div', { className: 'card' }, [
-          el('div', { textContent: m.month }),
-          table([['月初', yen(m.opening)], ['入金', yen(m.inflow)], ['出金（予定を含む）', yen(m.outflow)], ['月末', yen(m.closing)]]),
-        ]);
-        if (m.personalForecast) {
-          box.appendChild(table([['カード支払い予定（個人口座から。事業の資金には含めない）', yen(m.personalForecast)]]));
-        }
-        m.settlements.forEach(function (s) {
-          var det = el('details', {}, [el('summary', { textContent: 'カード ' + s.payDate + ' 支払 ' + yen(s.total) + '円' })]);
-          det.appendChild(table(s.items.map(function (i) { return [i.date + ' ' + (n[i.account] || '') + ' ' + (i.memo || ''), yen(i.amount)]; })));
-          box.appendChild(det);
-        });
-        out.appendChild(box);
+      var last = months.length - 1;
+      var flow = [['月初', cf.opening, cf.opening[0], true], total('入金', cf.inflow)].concat(items(cf.inflows), [total('出金', cf.outflow)], items(cf.outflows));
+      if (cf.forecast.total) flow.push(['　カード支払（予定）', cf.forecast.values, cf.forecast.total]);
+      flow.push(['月末', cf.closing, cf.closing[last], true]);
+      if (cf.personalForecast.total) flow.push(['参考: カード支払予定（個人口座から）', cf.personalForecast.values, cf.personalForecast.total]);
+      add('資金繰り（個人のお金で払った分も含む）', grid(months, '合計', flow));
+      out.appendChild(el('div', { className: 'muted', textContent: '個人のお金で払った経費は、出金の科目と、同額の入金「事業主借」の両方に出ます（月末の残高は変わりません）。カードは、支払った月に出ます。' }));
+      cf.settlements.forEach(function (s) {
+        var det = el('details', {}, [el('summary', { textContent: 'カード ' + s.payDate + ' 支払 ' + yen(s.total) + '円' })]);
+        det.appendChild(el('table', {}, s.items.map(function (i) {
+          return el('tr', {}, [el('td', { textContent: i.date + ' ' + (n[i.account] || '') + ' ' + (i.memo || '') }), el('td', { className: 'n', textContent: yen(i.amount) })]);
+        })));
+        out.appendChild(det);
       });
 
-      out.appendChild(el('h2', { textContent: data.year + '年の月別の利益' }));
-      out.appendChild(table(data.monthly.map(function (m) { return [m.month + '月', yen(m.netIncome)]; })));
+      add('月末の貸借', grid(months, '', [
+        ['資産', bs.assets], ['負債（カード未払など）', bs.liabilities], ['純資産', bs.equity], ['当期の利益', bs.currentNetIncome],
+      ]));
     }
     function load() {
-      var v = document.getElementById('ym').value.split('-');
-      document.getElementById('msg').textContent = '集計中…';
+      var msg = document.getElementById('msg');
+      msg.textContent = '集計中…'; msg.className = 'muted';
       google.script.run.withSuccessHandler(function (d) {
-        document.getElementById('msg').textContent = '集計時間 ' + (d.computeMs === undefined ? '' : d.computeMs + 'ms');
+        msg.textContent = '';
         render(d);
       }).withFailureHandler(function (err) {
-        document.getElementById('msg').textContent = '読み込めません: ' + (err.message || err);
-      }).getReports(Number(v[0]), Number(v[1]));
+        msg.textContent = '読み込めません: ' + (err.message || err); msg.className = 'ng';
+      }).getPeriodReport(document.getElementById('from').value, document.getElementById('to').value);
     }
+    // 初期は、今月までの3か月
+    function ym(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); }
     var now = new Date();
-    document.getElementById('ym').value = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0');
+    document.getElementById('from').value = ym(new Date(now.getFullYear(), now.getMonth() - 2, 1));
+    document.getElementById('to').value = ym(now);
     document.getElementById('go').onclick = load;
     load();
   </script>
